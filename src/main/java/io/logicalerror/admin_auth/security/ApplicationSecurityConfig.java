@@ -11,7 +11,7 @@ import org.springframework.security.web.SecurityFilterChain;
 public class ApplicationSecurityConfig {
 
     @Bean
-    @Order(2)
+    @Order(3)
     SecurityFilterChain applicationSecurityFilterChain(HttpSecurity http) throws Exception {
         http
                 .authorizeHttpRequests(authorizeRequests -> authorizeRequests
