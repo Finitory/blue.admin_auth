@@ -17,3 +17,11 @@ spring:
 
 server:
   port: ${SERVER_PORT:12200}
+
+blue:
+  auth:
+    signing:
+      private-key-path: ${AUTH_JWT_PRIVATE_KEY_PATH}
+      public-key-path: ${AUTH_JWT_PUBLIC_KEY_PATH}
+      key-id: ${AUTH_JWT_KEY_ID}
+      issuer: ${AUTH_ISSUER}

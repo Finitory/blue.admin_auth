@@ -1,25 +1,38 @@
 package io.logicalerror.admin_auth;
 
+import io.logicalerror.admin_auth.security.signing.JwtSigningProperties;
 import io.logicalerror.admin_auth.support.AbstractPostgresIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestBuilders;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.security.KeyPair;
+import java.security.interfaces.RSAPublicKey;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-class ApplicationTests
-        extends AbstractPostgresIntegrationTest {
+class ApplicationTests extends AbstractPostgresIntegrationTest {
+
+    private final MockMvc mockMvc;
+    private final KeyPair jwtSigningKeyPair;
+    private final JwtSigningProperties jwtSigningProperties;
 
     @Autowired
-    private MockMvc mockMvc;
+    public ApplicationTests(MockMvc mockMvc, KeyPair jwtSigningKeyPair, JwtSigningProperties jwtSigningProperties) {
+        this.mockMvc = mockMvc;
+        this.jwtSigningKeyPair = jwtSigningKeyPair;
+        this.jwtSigningProperties = jwtSigningProperties;
+    }
 
     @Test
     void contextLoads() {
@@ -51,6 +64,31 @@ class ApplicationTests
                                 .password("test-password")
                 )
                 .andExpect(status().is3xxRedirection());
+    }
+
+    // KeyPair Bean 등록 테스트
+    @Test
+    void signingKeyPairIsLoadedFromTestConfiguration() {
+        assertThat(jwtSigningKeyPair.getPrivate()).isNotNull();
+        assertThat(jwtSigningKeyPair.getPublic()).isNotNull();
+
+        RSAPublicKey publicKey = (RSAPublicKey) jwtSigningKeyPair.getPublic();
+        assertThat(publicKey.getModulus().bitLength()).isGreaterThanOrEqualTo(3072);
+
+        assertThat(jwtSigningProperties.keyId()).isEqualTo("admin-auth-test-key-01");
+        assertThat(jwtSigningProperties.issuer()).isEqualTo("http://localhost:12200");
+    }
+
+    // JWKS Endpoint 공개 테스트
+    @Test
+    void jwksEndpointIsPublic() throws Exception {
+        mockMvc.perform(get("/oauth2/jwks"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.keys").isArray())
+                .andExpect(jsonPath("$.keys[0].kty").value("RSA"))
+                .andExpect(jsonPath("$.keys[0].kid").value("admin-auth-test-key-01"))
+                .andExpect(jsonPath("$.keys[0].alg").value("RS256"));
     }
 
 }
