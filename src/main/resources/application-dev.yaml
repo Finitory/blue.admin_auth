@@ -4,3 +4,8 @@ blue:
       username: ${BLUE_AUTH_DEV_USERNAME}
       password: ${BLUE_AUTH_DEV_PASSWORD}
       subject: ${BLUE_AUTH_DEV_SUBJECT}
+
+    dev-clients:
+      bff-secret: ${BLUE_AUTH_BFF_CLIENT_SECRET}
+      service-secret: ${BLUE_AUTH_SERVICE_CLIENT_SECRET}
+      bff-redirect-uri: ${BLUE_AUTH_BFF_REDIRECT_URI:http://localhost:12000/login/oauth2/code/admin-auth}
