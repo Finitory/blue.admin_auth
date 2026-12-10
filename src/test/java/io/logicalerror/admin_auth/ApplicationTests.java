@@ -51,8 +51,8 @@ class ApplicationTests extends AbstractPostgresIntegrationTest {
     }
 
     @Test
-    void authorizationServerEndpointAreNotAvailableYet() throws Exception {
-        mockMvc.perform(get("/oauth2/authorize"))
+    void unsupportedOauth2EndpointRemainsBlocked() throws Exception {
+        mockMvc.perform(get("/oauth2/introspect"))
                 .andExpect(status().isForbidden());
     }
 
