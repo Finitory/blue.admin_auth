@@ -15,6 +15,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
+import org.springframework.security.oauth2.core.OAuth2RefreshToken;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtValidators;
@@ -67,6 +68,13 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
     private String registeredClientId;
     private String clientId;
 
+    private record IssuedTokens(
+            String accessToken,
+            String refreshToken
+    ) {
+    }
+
+
     @Autowired
     public OAuth2FormLoginIntegrationTest(MockMvc mockMvc, RegisteredClientRepository clientRepository, PasswordEncoder passwordEncoder, JdbcTemplate jdbcTemplate, KeyPair signingKeyPair, JwtSigningProperties jwtSigningProperties, OAuth2AuthorizationService authorizationService) {
         this.mockMvc = mockMvc;
@@ -87,21 +95,22 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
                 .withId(registeredClientId)
                 .clientId(clientId)
                 .clientSecret(passwordEncoder.encode("test-bff-secret"))
-                .clientAuthenticationMethod(
-                        ClientAuthenticationMethod.CLIENT_SECRET_BASIC
-                )
-                .authorizationGrantType(
-                        AuthorizationGrantType.AUTHORIZATION_CODE
-                )
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
                 .redirectUri(REDIRECT_URI)
                 .scope("admin.read")
+                .scope("admin.write")
                 .clientSettings(ClientSettings.builder()
                         .requireProofKey(true)
                         .requireAuthorizationConsent(false)
                         .build()
                 )
                 .tokenSettings(TokenSettings.builder()
+                        .authorizationCodeTimeToLive(Duration.ofMinutes(5))
                         .accessTokenTimeToLive(Duration.ofMinutes(10))
+                        .refreshTokenTimeToLive(Duration.ofDays(7))
+                        .reuseRefreshTokens(true)
                         .build())
                 .build();
 
@@ -217,6 +226,7 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
     // Authorization Code + PKCE Token 교환 테스트
     // + 발급 JWT 검증 테스트
     // + JDBC Authorization 영속성 검증 테스트
+    // + Refresh Token 최초 발급 및 JDBC 영속성 테스트
     @Test
     void shouldExchangeAuthorizationCodeForAccessTokenWithPKCE() throws Exception {
         // Authorization Code + PKCE Token 교환 테스트
@@ -309,6 +319,34 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
         assertThat(storedAccessToken.isActive()).isTrue();
         assertThat(storedAccessToken.isInvalidated()).isFalse();
         assertThat(storedAccessToken.getToken().getScopes()).contains("admin.read");
+
+        // Refresh Token 최초 발급 및 JDBC 영속성 테스트
+        String refreshToken = response.path("refresh_token").asText();
+        assertThat(refreshToken).isNotBlank();
+        assertThat(refreshToken).isNotEqualTo(accessToken);
+
+        OAuth2Authorization.Token<OAuth2RefreshToken> storedRefreshToken = authorization.getRefreshToken();
+        assertThat(storedRefreshToken).isNotNull();
+        assertThat(storedRefreshToken.getToken().getTokenValue()).isEqualTo(refreshToken);
+        assertThat(storedRefreshToken.isActive()).isTrue();
+        assertThat(storedRefreshToken.isInvalidated()).isFalse();
+
+        Duration refreshLifeTime = Duration.between(
+                storedRefreshToken.getToken().getIssuedAt(),
+                storedRefreshToken.getToken().getExpiresAt()
+        );
+        assertThat(refreshLifeTime).isEqualTo(Duration.ofDays(7));
+
+        OAuth2Authorization refreshAuthorization = authorizationService.findByToken(
+                refreshToken,
+                OAuth2TokenType.REFRESH_TOKEN
+        );
+        assertThat(refreshAuthorization).isNotNull();
+        assertThat(refreshAuthorization.getId()).isEqualTo(authorization.getId());
+        assertThat(refreshAuthorization.getRegisteredClientId()).isEqualTo(registeredClientId);
+        assertThat(refreshAuthorization.getPrincipalName()).isEqualTo("test-admin");
+
+
     }
 
     private String issueAuthorizationCode() throws Exception {
@@ -483,7 +521,8 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
                 .andExpect(status().isBadRequest())
                 .andReturn();
 
-        assertThat(mvcResult.getResponse().getRedirectedUrl()).isNull();        assertThat(mvcResult.getResponse().getRedirectedUrl()).isNull();
+        assertThat(mvcResult.getResponse().getRedirectedUrl()).isNull();
+        assertThat(mvcResult.getResponse().getRedirectedUrl()).isNull();
     }
 
     private Jwt decodeAndVerifyJwt(String accessToken) {
@@ -501,5 +540,275 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
         return decoder.decode(accessToken);
     }
 
+    // Refresh Token Grant로 Access Token 재발급 테스트
+    @Test
+    void shouldRefreshAccessTokenUsingRefreshToken() throws Exception {
+        String code = issueAuthorizationCode();
 
+        ObjectMapper objectMapper = new ObjectMapper();
+
+        MvcResult initialResult = mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, "test-bff-secret"))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "authorization_code")
+                                .param("code", code)
+                                .param("redirect_uri", REDIRECT_URI)
+                                .param("code_verifier", CODE_VERIFIER)
+                )
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode initialResponse = objectMapper.readTree(
+                initialResult.getResponse().getContentAsString()
+        );
+
+        String initialAccessToken = initialResponse.path("access_token").asText();
+        String refreshToken = initialResponse.path("refresh_token").asText();
+
+        assertThat(initialAccessToken).isNotBlank();
+        assertThat(refreshToken).isNotBlank();
+
+        OAuth2Authorization initialAuthorization = authorizationService.findByToken(
+                refreshToken,
+                OAuth2TokenType.REFRESH_TOKEN
+        );
+        assertThat(initialAuthorization).isNotNull();
+
+        String authorizationId = initialAuthorization.getId();
+
+        MvcResult refreshResult = mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, "test-bff-secret"))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "refresh_token")
+                                .param("refresh_token", refreshToken)
+                )
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(
+                        MediaType.APPLICATION_JSON
+                ))
+                .andReturn();
+
+        JsonNode refreshResponse = objectMapper.readTree(
+                refreshResult.getResponse().getContentAsString()
+        );
+
+        String newAccessToken = refreshResponse.path("access_token").asText();
+        String returnedRefreshToken = refreshResponse.path("refresh_token").asText();
+
+        assertThat(newAccessToken).isNotBlank();
+        assertThat(newAccessToken).isNotEqualTo(initialAccessToken);
+
+        assertThat(refreshResponse.path("token_type").asText()).isEqualToIgnoringCase("Bearer");
+        assertThat(refreshResponse.path("expires_in").asLong()).isPositive();
+        assertThat(refreshResponse.path("scope").asText()).contains("admin.read");
+
+        // Rotation OFF: original refresh token is reused
+        assertThat(returnedRefreshToken).isEqualTo(refreshToken);
+        assertThat(refreshResponse.hasNonNull("error")).isFalse();
+
+        Jwt jwt = decodeAndVerifyJwt(newAccessToken);
+        assertThat(jwt.getHeaders().get("alg")).isEqualTo("RS256");
+        assertThat(jwt.getHeaders().get("kid")).isEqualTo(jwtSigningProperties.keyId());
+        assertThat(jwt.getIssuer()).hasToString(jwtSigningProperties.issuer());
+        assertThat(jwt.getSubject()).isEqualTo("test-admin");
+        assertThat(jwt.getClaimAsStringList("scope")).contains("admin.read");
+        assertThat(jwt.getExpiresAt()).isAfter(Instant.now());
+
+        OAuth2Authorization refreshedAuthorization = authorizationService.findByToken(
+                newAccessToken,
+                OAuth2TokenType.ACCESS_TOKEN
+        );
+        assertThat(refreshedAuthorization).isNotNull();
+        assertThat(refreshedAuthorization.getId()).isEqualTo(authorizationId);
+        assertThat(refreshedAuthorization.getRegisteredClientId()).isEqualTo(registeredClientId);
+        assertThat(refreshedAuthorization.getPrincipalName()).isEqualTo("test-admin");
+        assertThat(refreshedAuthorization.getAccessToken()).isNotNull();
+        assertThat(refreshedAuthorization.getAccessToken().getToken().getTokenValue()).isEqualTo(newAccessToken);
+        assertThat(refreshedAuthorization.getAccessToken().isActive()).isTrue();
+
+        OAuth2Authorization refreshAuthorization = authorizationService.findByToken(
+                refreshToken,
+                OAuth2TokenType.REFRESH_TOKEN
+        );
+        assertThat(refreshAuthorization).isNotNull();
+        assertThat(refreshAuthorization.getId()).isEqualTo(authorizationId);
+        assertThat(refreshAuthorization.getRefreshToken().isActive()).isTrue();
+    }
+
+    private IssuedTokens issuedTokens() throws Exception {
+        String code = issueAuthorizationCode();
+
+        MvcResult mvcResult = mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, "test-bff-secret"))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "authorization_code")
+                                .param("code", code)
+                                .param("redirect_uri", REDIRECT_URI)
+                                .param("code_verifier", CODE_VERIFIER)
+                )
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode response = new ObjectMapper().readTree(
+                mvcResult.getResponse().getContentAsString()
+        );
+
+        String accessToken = response.path("access_token").asText();
+        String refreshToken = response.path("refresh_token").asText();
+
+        assertThat(accessToken).isNotBlank();
+        assertThat(refreshToken).isNotBlank();
+
+        return new IssuedTokens(accessToken, refreshToken);
+    }
+
+    // Refresh Token 보안 및 재사용 정책 검증 테스트
+    @Test
+    void shouldReuseRefreshTokenWhenRotationIsDisabled() throws Exception {
+        IssuedTokens issuedTokens = issuedTokens();
+        String refreshToken = issuedTokens.refreshToken();
+
+        for (int i = 0; i < 2; i++) {
+            MvcResult mvcResult = mockMvc.perform(
+                            post("/oauth2/token")
+                                    .with(httpBasic(clientId, "test-bff-secret"))
+                                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                    .accept(MediaType.APPLICATION_JSON)
+                                    .param("grant_type", "refresh_token")
+                                    .param("refresh_token", refreshToken)
+                    )
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            JsonNode response = new ObjectMapper().readTree(
+                    mvcResult.getResponse().getContentAsString()
+            );
+
+            assertThat(response.path("access_token").asText()).isNotBlank();
+            assertThat(response.path("refresh_token").asText()).isEqualTo(refreshToken);
+
+            OAuth2Authorization authorization = authorizationService.findByToken(
+                    refreshToken,
+                    OAuth2TokenType.REFRESH_TOKEN
+            );
+            assertThat(authorization).isNotNull();
+            assertThat(authorization.getRefreshToken().isActive()).isTrue();
+        }
+    }
+
+    @Test
+    void shouldRejectRefreshWithInvalidClientSecret() throws Exception {
+        IssuedTokens issuedTokens = issuedTokens();
+
+        mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, "wrong-secret"))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "refresh_token")
+                                .param("refresh_token", issuedTokens.refreshToken)
+                )
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("invalid_client"))
+                .andExpect(jsonPath("$.access_token").doesNotExist());
+    }
+
+    @Test
+    void shouldRejectUnknownRefreshToken() throws Exception {
+
+        mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, "test-bff-secret"))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "refresh_token")
+                                .param("refresh_token", "non-existent-refresh-token")
+                )
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid_grant"))
+                .andExpect(jsonPath("$.access_token").doesNotExist());
+    }
+
+    @Test
+    void shouldRejectRefreshTokenIssuedToAnotherClient() throws Exception {
+        IssuedTokens issuedTokens = issuedTokens();
+
+        String otherRegisteredId = UUID.randomUUID().toString();
+        String otherClientId = "other-bff-" + UUID.randomUUID();
+
+        RegisteredClient otherClient = RegisteredClient
+                .withId(otherRegisteredId)
+                .clientId(otherClientId)
+                .clientSecret(passwordEncoder.encode("other-client-secret"))
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
+                .redirectUri(REDIRECT_URI)
+                .scope("admin.read")
+                .build();
+
+        clientRepository.save(otherClient);
+
+        try {
+            mockMvc.perform(
+                            post("/oauth2/token")
+                                    .with(httpBasic(otherClientId, "other-client-secret"))
+                                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                    .accept(MediaType.APPLICATION_JSON)
+                                    .param("grant_type", "refresh_token")
+                                    .param("refresh_token", issuedTokens.refreshToken())
+                    )
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("invalid_grant"))
+                    .andExpect(jsonPath("$.access_token").doesNotExist());
+        } finally {
+            jdbcTemplate.update(
+                    """
+                            DELETE FROM oauth2_authorization
+                            WHERE registered_client_id = ?
+                            """,
+                    otherRegisteredId
+            );
+
+            jdbcTemplate.update(
+                    """
+                            DELETE FROM oauth2_authorization_consent
+                            WHERE registered_client_id =?
+                            """,
+                    otherRegisteredId
+            );
+
+            jdbcTemplate.update(
+                    """
+                            DELETE FROM oauth2_registered_client
+                            WHERE id = ?
+                            """,
+                    otherRegisteredId
+            );
+        }
+    }
+
+    @Test
+    void shouldRejectScopeEscalationDuringRefresh() throws Exception {
+        IssuedTokens issuedTokens = issuedTokens();
+
+        mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, "test-bff-secret"))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "refresh_token")
+                                .param("refresh_token", issuedTokens.refreshToken())
+                                .param("scope", "admin.write")
+                )
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid_scope"))
+                .andExpect(jsonPath("$.access_token").doesNotExist());
+    }
 }
