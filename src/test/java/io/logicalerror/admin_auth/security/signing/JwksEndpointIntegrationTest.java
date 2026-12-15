@@ -26,7 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -87,14 +87,17 @@ public class JwksEndpointIntegrationTest extends AbstractPostgresIntegrationTest
 
     // Token Endpoint의 POST 검증
     @Test
-    void shouldKeepTokenPostEndpointDenied() throws Exception {
+    void shouldRejectInvalidClientAuthentication() throws Exception {
         mockMvc.perform(
-                post("/oauth2/token")
-                        .with(csrf())
-                        .param("grant_type", "client_credentials")
-        ).andExpect(status().isForbidden());
+                        post("/oauth2/token")
+                                .with(httpBasic("unknown-client", "invalid-secret"))
+                                .param("grant_type", "client_credentials")
+                )
+                .andExpect(status().isUnauthorized())
+                .andExpect(result ->
+                        assertThat(result.getResponse().getContentAsString()).doesNotContain("access_token")
+                );
     }
-
 
     // JWKS 기반 JWT 검증 및 RSA 키 영속성 테스트
     @Test
@@ -146,7 +149,6 @@ public class JwksEndpointIntegrationTest extends AbstractPostgresIntegrationTest
         assertThat(verified.getSubject()).isEqualTo("test-subject-001");
         assertThat(verified.getIssuer().toString()).isEqualTo(jwtSigningProperties.issuer());
     }
-
 
 
     private JWKSet fetchJwkSet() throws Exception {
