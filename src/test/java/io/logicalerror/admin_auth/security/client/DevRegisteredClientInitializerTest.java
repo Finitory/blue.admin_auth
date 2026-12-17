@@ -7,6 +7,7 @@ import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.oidc.OidcScopes;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 
@@ -60,7 +61,13 @@ public class DevRegisteredClientInitializerTest {
         );
         assertThat(bff.getClientSettings().isRequireProofKey()).isTrue();
         assertThat(bff.getClientSettings().isRequireAuthorizationConsent()).isFalse();
-        assertThat(bff.getScopes()).containsExactlyInAnyOrder("admin.read", "admin.write");
+        assertThat(bff.getScopes())
+                .containsExactlyInAnyOrder(
+                        OidcScopes.OPENID,
+                        OidcScopes.PROFILE,
+                        "admin.read",
+                        "admin.write"
+                );
         assertThat(bff.getRedirectUris()).containsExactly("http://localhost:12000/login/oauth2/code/admin-auth");
         assertThat(passwordEncoder.matches("bff-test-secret", bff.getClientSecret())).isTrue();
 

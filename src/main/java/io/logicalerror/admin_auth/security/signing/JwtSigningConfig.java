@@ -66,7 +66,7 @@ public class JwtSigningConfig {
 
         if (properties.keyId() == null
                 || properties.keyId().isBlank()) {
-            throw new IllegalStateException("JST signing key ID is required");
+            throw new IllegalStateException("JWT signing key ID is required");
         }
 
         if (properties.issuer() == null
