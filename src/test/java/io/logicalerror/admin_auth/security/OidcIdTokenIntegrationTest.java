@@ -26,6 +26,7 @@ import org.springframework.security.oauth2.server.authorization.settings.TokenSe
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.util.UriComponentsBuilder;
 import org.testcontainers.shaded.com.fasterxml.jackson.databind.JsonNode;
@@ -36,11 +37,11 @@ import java.security.KeyPair;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
@@ -49,18 +50,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
-
-    private static final String REDIRECT_URI =
-            "http://localhost:12000/login/oauth2/code/admin-auth";
-
+public class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
+    private static final String REDIRECT_URI = "http://localhost:12000/login/oauth2/code/admin-auth";
     private static final String CLIENT_SECRET = "test-oidc-client-secret";
+    private static final String CODE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    private static final String CODE_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    private static final String OIDC_SCOPE = "openid profile admin.read";
+    private static final String OAUTH2_SCOPE = "admin.read";
 
-    private static final String CODE_CHALLENGE =
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-
-    private static final String CODE_VERIFIER =
-            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    private String registeredClientId;
+    private String clientId;
 
     private final MockMvc mockMvc;
     private final RegisteredClientRepository clientRepository;
@@ -69,18 +68,8 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
     private final KeyPair signingKeyPair;
     private final JwtSigningProperties jwtSigningProperties;
 
-    private String registeredClientId;
-    private String clientId;
-
     @Autowired
-    OidcIdTokenIntegrationTest(
-            MockMvc mockMvc,
-            RegisteredClientRepository clientRepository,
-            PasswordEncoder passwordEncoder,
-            JdbcTemplate jdbcTemplate,
-            KeyPair signingKeyPair,
-            JwtSigningProperties jwtSigningProperties
-    ) {
+    public OidcIdTokenIntegrationTest(MockMvc mockMvc, RegisteredClientRepository clientRepository, PasswordEncoder passwordEncoder, JdbcTemplate jdbcTemplate, KeyPair signingKeyPair, JwtSigningProperties jwtSigningProperties) {
         this.mockMvc = mockMvc;
         this.clientRepository = clientRepository;
         this.passwordEncoder = passwordEncoder;
@@ -98,15 +87,9 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
                 .withId(registeredClientId)
                 .clientId(clientId)
                 .clientSecret(passwordEncoder.encode(CLIENT_SECRET))
-                .clientAuthenticationMethod(
-                        ClientAuthenticationMethod.CLIENT_SECRET_BASIC
-                )
-                .authorizationGrantType(
-                        AuthorizationGrantType.AUTHORIZATION_CODE
-                )
-                .authorizationGrantType(
-                        AuthorizationGrantType.REFRESH_TOKEN
-                )
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
                 .redirectUri(REDIRECT_URI)
                 .scope(OidcScopes.OPENID)
                 .scope(OidcScopes.PROFILE)
@@ -127,35 +110,35 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
     }
 
     @AfterEach
-    void cleanUp() {
+    void cleanup() {
         if (registeredClientId == null) {
             return;
         }
 
         jdbcTemplate.update(
                 """
-                DELETE
-                FROM admin_auth_db.public.oauth2_authorization
-                WHERE registered_client_id = ?
-                """,
+                        DELETE
+                        FROM oauth2_authorization
+                        WHERE registered_client_id = ?
+                        """,
                 registeredClientId
         );
 
         jdbcTemplate.update(
                 """
-                DELETE
-                FROM admin_auth_db.public.oauth2_authorization_consent
-                WHERE registered_client_id = ?
-                """,
+                        DELETE
+                        FROM oauth2_authorization_consent
+                        WHERE registered_client_id = ?
+                        """,
                 registeredClientId
         );
 
         jdbcTemplate.update(
                 """
-                DELETE
-                FROM admin_auth_db.public.oauth2_registered_client
-                WHERE id = ?
-                """,
+                        DELETE
+                        FROM oauth2_registered_client
+                        WHERE id = ?
+                        """,
                 registeredClientId
         );
     }
@@ -166,64 +149,74 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
         String state = "state-" + UUID.randomUUID();
         String nonce = "nonce-" + UUID.randomUUID();
 
-        String authorizationCode = requestAuthorizationCode(state, nonce);
+        String authorizationCode = requestAuthorizationCode(OIDC_SCOPE, state, nonce);
+
         JsonNode tokenResponse = exchangeAuthorizationCode(authorizationCode);
+        assertThat(tokenResponse.path("access_token").asText()).isNotBlank();
+        assertThat(tokenResponse.path("refresh_token").asText()).isNotBlank();
+        assertThat(tokenResponse.path("scope").asText().split("\\s+"))
+                .containsExactlyInAnyOrder(
+                        OidcScopes.OPENID,
+                        OidcScopes.PROFILE,
+                        "admin.read"
+                );
 
-        assertThat(tokenResponse.path("access_token").asText())
-                .isNotBlank();
-        assertThat(tokenResponse.path("refresh_token").asText())
-                .isNotBlank();
-        assertThat(tokenResponse.path("id_token").asText())
-                .isNotBlank();
-        assertThat(tokenResponse.path("scope").asText())
-                .contains(OidcScopes.OPENID);
-
-        Jwt idToken = decodeAndVerifyIdToken(
-                tokenResponse.path("id_token").asText()
-        );
-
-        assertThat(idToken.getHeaders().get("alg"))
-                .isEqualTo("RS256");
-        assertThat(idToken.getHeaders().get("kid"))
-                .isEqualTo(jwtSigningProperties.keyId());
-
-        assertThat(idToken.getIssuer())
-                .hasToString(jwtSigningProperties.issuer());
-        assertThat(idToken.getSubject())
-                .isEqualTo("test-admin");
-        assertThat(idToken.getAudience())
-                .containsExactly(clientId);
-
-        assertThat(idToken.getIssuedAt()).isNotNull();
-        assertThat(idToken.getExpiresAt()).isNotNull();
-        assertThat(idToken.getExpiresAt())
-                .isAfter(idToken.getIssuedAt());
-        assertThat(idToken.getExpiresAt())
-                .isAfter(Instant.now());
-
-        assertThat(idToken.getClaimAsString("nonce"))
-                .isEqualTo(nonce);
+        Jwt idToken = validateIdToken(tokenResponse);
+        assertThat(idToken.getClaimAsString("nonce")).isEqualTo(nonce);
     }
 
-    private String requestAuthorizationCode(
-            String state,
-            String nonce
-    ) throws Exception {
-        MvcResult authorizationRequest = mockMvc.perform(
-                        get("/oauth2/authorize")
-                                .accept(MediaType.TEXT_HTML)
-                                .queryParam("response_type", "code")
-                                .queryParam("client_id", clientId)
-                                .queryParam("redirect_uri", REDIRECT_URI)
-                                .queryParam(
-                                        "scope",
-                                        "openid profile admin.read"
-                                )
-                                .queryParam("state", state)
-                                .queryParam("nonce", nonce)
-                                .queryParam("code_challenge", CODE_CHALLENGE)
-                                .queryParam("code_challenge_method", "S256")
-                )
+    @Test
+    void shouldIssueIdTokenWithoutNonce() throws Exception {
+        String state = "state-" + UUID.randomUUID();
+
+        String authorizationCode = requestAuthorizationCode(OIDC_SCOPE, state, null);
+
+        JsonNode tokenResponse = exchangeAuthorizationCode(authorizationCode);
+        assertThat(tokenResponse.path("access_token").asText()).isNotBlank();
+        assertThat(tokenResponse.path("refresh_token").asText()).isNotBlank();
+        assertThat(tokenResponse.path("scope").asText().split("\\s+"))
+                .containsExactlyInAnyOrder(
+                        OidcScopes.OPENID,
+                        OidcScopes.PROFILE,
+                        "admin.read"
+                );
+
+        Jwt idToken = validateIdToken(tokenResponse);
+        assertThat(idToken.getClaims()).doesNotContainKey("nonce");
+    }
+
+    @Test
+    void shouldNotIssueIdTokenWithoutOpenidScope() throws Exception {
+        String state = "state-" + UUID.randomUUID();
+
+        String authorizationCode = requestAuthorizationCode(OAUTH2_SCOPE, state, null);
+
+        JsonNode tokenResponse = exchangeAuthorizationCode(authorizationCode);
+        assertThat(tokenResponse.path("access_token").asText()).isNotBlank();
+        assertThat(tokenResponse.path("refresh_token").asText()).isNotBlank();
+        assertThat(tokenResponse.path("scope").asText().split("\\s+"))
+                .containsExactly("admin.read");
+
+        assertThat(tokenResponse.has("id_token")).isFalse();
+    }
+
+    private String requestAuthorizationCode(String scope, String state, String nonce) throws Exception {
+        MockHttpServletRequestBuilder requestBuilder =
+                get("/oauth2/authorize")
+                        .accept(MediaType.TEXT_HTML)
+                        .queryParam("response_type", "code")
+                        .queryParam("client_id", clientId)
+                        .queryParam("redirect_uri", REDIRECT_URI)
+                        .queryParam("scope", scope)
+                        .queryParam("state", state)
+                        .queryParam("code_challenge", CODE_CHALLENGE)
+                        .queryParam("code_challenge_method", "S256");
+
+        if (nonce != null) {
+            requestBuilder.queryParam("nonce", nonce);
+        }
+
+        MvcResult authorizationRequest = mockMvc.perform(requestBuilder)
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/login"))
                 .andReturn();
@@ -231,7 +224,6 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
         MockHttpSession loginSession = (MockHttpSession) authorizationRequest
                 .getRequest()
                 .getSession(false);
-
         assertThat(loginSession).isNotNull();
 
         MvcResult loginResult = mockMvc.perform(
@@ -244,73 +236,47 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
                 .andExpect(status().is3xxRedirection())
                 .andReturn();
 
-        String savedRequestUrl =
-                loginResult.getResponse().getRedirectedUrl();
-
+        String savedRequestUrl = loginResult.getResponse().getRedirectedUrl();
         assertThat(savedRequestUrl).isNotNull();
 
         URI savedRequestUri = URI.create(savedRequestUrl);
+        assertThat(savedRequestUri.getPath()).isEqualTo("/oauth2/authorize");
 
-        assertThat(savedRequestUri.getPath())
-                .isEqualTo("/oauth2/authorize");
-
-        MockHttpSession authenticatedSession =
-                (MockHttpSession) loginResult
-                        .getRequest()
-                        .getSession(false);
-
-        assertThat(authenticatedSession).isNotNull();
-
+        MockHttpSession authenticatedSession = (MockHttpSession) loginResult
+                .getRequest()
+                .getSession(false);
 
         MvcResult authorizationResult = mockMvc.perform(
                         get(savedRequestUri)
-                                .session(authenticatedSession)
+                                .session(Objects.requireNonNull(authenticatedSession))
                                 .accept(MediaType.TEXT_HTML)
                 )
                 .andExpect(status().is3xxRedirection())
                 .andReturn();
 
-        String callbackUrl =
-                authorizationResult.getResponse().getRedirectedUrl();
+        String callbackUrl = authorizationResult.getResponse().getRedirectedUrl();
+        assertThat(callbackUrl).isNotNull().startsWith(REDIRECT_URI + "?");
 
-        assertThat(callbackUrl)
-                .isNotNull()
-                .startsWith(REDIRECT_URI + "?");
+        MultiValueMap<String, String> callbackParameters = UriComponentsBuilder
+                .fromUriString(callbackUrl)
+                .build()
+                .getQueryParams();
+        assertThat(callbackParameters.getFirst("state")).isEqualTo(state);
+        assertThat(callbackParameters.getFirst("error")).isNull();
 
-        MultiValueMap<String, String> callbackParameters =
-                UriComponentsBuilder
-                        .fromUriString(callbackUrl)
-                        .build()
-                        .getQueryParams();
-
-        assertThat(callbackParameters.getFirst("state"))
-                .isEqualTo(state);
-        assertThat(callbackParameters.getFirst("error"))
-                .isNull();
-
-        String authorizationCode =
-                callbackParameters.getFirst("code");
-
-        assertThat(authorizationCode)
-                .isNotBlank();
+        String authorizationCode = callbackParameters.getFirst("code");
+        assertThat(authorizationCode).isNotBlank();
 
         return authorizationCode;
     }
 
-    private JsonNode exchangeAuthorizationCode(
-            String authorizationCode
-    ) throws Exception {
+    private JsonNode exchangeAuthorizationCode(String authorizationCode) throws Exception {
         MvcResult tokenResult = mockMvc.perform(
                         post("/oauth2/token")
                                 .with(httpBasic(clientId, CLIENT_SECRET))
-                                .contentType(
-                                        MediaType.APPLICATION_FORM_URLENCODED
-                                )
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                                 .accept(MediaType.APPLICATION_JSON)
-                                .param(
-                                        "grant_type",
-                                        "authorization_code"
-                                )
+                                .param("grant_type", "authorization_code")
                                 .param("code", authorizationCode)
                                 .param("redirect_uri", REDIRECT_URI)
                                 .param("code_verifier", CODE_VERIFIER)
@@ -318,16 +284,33 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
 
-        ObjectMapper objectMapper = new ObjectMapper();
-
-        return objectMapper.readTree(
+        return new ObjectMapper().readTree(
                 tokenResult.getResponse().getContentAsString()
         );
     }
 
+    private Jwt validateIdToken(JsonNode tokenResponse) {
+        String idTokenValue = tokenResponse.path("id_token").asText();
+        assertThat(idTokenValue).isNotBlank();
+
+        Jwt idToken = decodeAndVerifyIdToken(idTokenValue);
+
+        assertThat(idToken.getHeaders().get("alg")).isEqualTo("RS256");
+        assertThat(idToken.getHeaders().get("kid")).isEqualTo(jwtSigningProperties.keyId());
+        assertThat(idToken.getIssuer()).hasToString(jwtSigningProperties.issuer());
+        assertThat(idToken.getSubject()).isEqualTo("test-admin");
+        assertThat(idToken.getAudience()).containsExactly(clientId);
+
+        assertThat(idToken.getIssuedAt()).isNotNull();
+        assertThat(idToken.getExpiresAt()).isNotNull();
+        assertThat(idToken.getExpiresAt()).isAfter(idToken.getIssuedAt());
+        assertThat(idToken.getExpiresAt()).isAfter(Instant.now());
+
+        return idToken;
+    }
+
     private Jwt decodeAndVerifyIdToken(String idTokenValue) {
-        RSAPublicKey publicKey =
-                (RSAPublicKey) signingKeyPair.getPublic();
+        RSAPublicKey publicKey = (RSAPublicKey) signingKeyPair.getPublic();
 
         NimbusJwtDecoder decoder = NimbusJwtDecoder
                 .withPublicKey(publicKey)
@@ -335,9 +318,7 @@ class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest {
                 .build();
 
         decoder.setJwtValidator(
-                JwtValidators.createDefaultWithIssuer(
-                        jwtSigningProperties.issuer()
-                )
+                JwtValidators.createDefaultWithIssuer(jwtSigningProperties.issuer())
         );
 
         return decoder.decode(idTokenValue);
