@@ -17,6 +17,7 @@ import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.oidc.OidcScopes;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
@@ -198,6 +199,69 @@ public class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest 
                 .containsExactly("admin.read");
 
         assertThat(tokenResponse.has("id_token")).isFalse();
+    }
+
+    // ID Token 실패 시나리오 및 nonce 불일치 검증 테스트
+    @Test
+    void shouldRejectTokenRequestWithInvalidPkceVerifier() throws Exception {
+        String state = "state-" + UUID.randomUUID();
+        String nonce = "state-" + UUID.randomUUID();
+
+        String authorizationCode = requestAuthorizationCode(OIDC_SCOPE, state, nonce);
+
+        String invalidCodeVerifier = "a".repeat(43);
+
+        MvcResult tokenResult = mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, CLIENT_SECRET))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "authorization_code")
+                                .param("code", authorizationCode)
+                                .param("redirect_uri", REDIRECT_URI)
+                                .param("code_verifier", invalidCodeVerifier)
+                )
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        JsonNode errorResponse = new ObjectMapper().readTree(
+                tokenResult.getResponse().getContentAsString()
+        );
+        assertThat(errorResponse.path("error").asText()).isEqualTo("invalid_grant");
+        assertThat(errorResponse.has("access_token")).isFalse();
+        assertThat(errorResponse.has("refresh_token")).isFalse();
+        assertThat(errorResponse.has("id_token")).isFalse();
+    }
+
+    @Test
+    void shouldRejectIdTokenWithMismatchedNonce() throws Exception {
+        String firstState = "state-" + UUID.randomUUID();
+        String firstNonce = "nonce-" + UUID.randomUUID();
+
+        String firstAuthorizationCode = requestAuthorizationCode(OIDC_SCOPE, firstState, firstNonce);
+        JsonNode firstTokenResponse = exchangeAuthorizationCode(firstAuthorizationCode);
+
+        Jwt firstIdToken = validateIdToken(firstTokenResponse);
+
+        String secondState = "state-" + UUID.randomUUID();
+        String secondNonce = "nonce-" + UUID.randomUUID();
+
+        String secondAuthorizationCode = requestAuthorizationCode(OIDC_SCOPE, secondState, secondNonce);
+        JsonNode secondTokenResponse = exchangeAuthorizationCode(secondAuthorizationCode);
+
+        Jwt secondIdToken = validateIdToken(secondTokenResponse);
+
+        assertThat(firstIdToken.getClaimAsString("nonce")).isEqualTo(firstNonce);
+        assertThat(secondIdToken.getClaimAsString("nonce")).isEqualTo(secondNonce);
+
+        assertThat(firstIdToken).isNotEqualTo(secondIdToken);
+
+        JwtClaimValidator<String> nonceValidator = new JwtClaimValidator<>(
+                "nonce",
+                secondNonce::equals
+        );
+        assertThat(nonceValidator.validate(secondIdToken).hasErrors()).isFalse();
+        assertThat(nonceValidator.validate(firstIdToken).hasErrors()).isTrue();
     }
 
     private String requestAuthorizationCode(String scope, String state, String nonce) throws Exception {
