@@ -14,12 +14,17 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.core.oidc.OidcIdToken;
 import org.springframework.security.oauth2.core.oidc.OidcScopes;
+import org.springframework.security.oauth2.core.oidc.endpoint.OidcParameterNames;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
+import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
@@ -68,15 +73,17 @@ public class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest 
     private final JdbcTemplate jdbcTemplate;
     private final KeyPair signingKeyPair;
     private final JwtSigningProperties jwtSigningProperties;
+    private final OAuth2AuthorizationService authorizationService;
 
     @Autowired
-    public OidcIdTokenIntegrationTest(MockMvc mockMvc, RegisteredClientRepository clientRepository, PasswordEncoder passwordEncoder, JdbcTemplate jdbcTemplate, KeyPair signingKeyPair, JwtSigningProperties jwtSigningProperties) {
+    public OidcIdTokenIntegrationTest(MockMvc mockMvc, RegisteredClientRepository clientRepository, PasswordEncoder passwordEncoder, JdbcTemplate jdbcTemplate, KeyPair signingKeyPair, JwtSigningProperties jwtSigningProperties, OAuth2AuthorizationService authorizationService) {
         this.mockMvc = mockMvc;
         this.clientRepository = clientRepository;
         this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
         this.signingKeyPair = signingKeyPair;
         this.jwtSigningProperties = jwtSigningProperties;
+        this.authorizationService = authorizationService;
     }
 
     @BeforeEach
@@ -262,6 +269,62 @@ public class OidcIdTokenIntegrationTest extends AbstractPostgresIntegrationTest 
         );
         assertThat(nonceValidator.validate(secondIdToken).hasErrors()).isFalse();
         assertThat(nonceValidator.validate(firstIdToken).hasErrors()).isTrue();
+    }
+
+    // ID Token JDBC 영속성 및 전체 회귀 검증 테스트
+    @Test
+    void shouldPersistAndRetrieveIdToken() throws Exception {
+        String state = "state-" + UUID.randomUUID();
+        String nonce = "nonce-" + UUID.randomUUID();
+
+        String authorizationCode = requestAuthorizationCode(OIDC_SCOPE, state, nonce);
+        JsonNode tokenResponse = exchangeAuthorizationCode(authorizationCode);
+        Jwt idToken = validateIdToken(tokenResponse);
+
+        assertThat(idToken.getClaimAsString("nonce")).isEqualTo(nonce);
+
+        String idTokenValue = tokenResponse.path("id_token").asText();
+        String accessTokenValue = tokenResponse.path("access_token").asText();
+        assertThat(accessTokenValue).isNotBlank();
+
+        OAuth2Authorization authorization = authorizationService
+                .findByToken(idTokenValue, new OAuth2TokenType(OidcParameterNames.ID_TOKEN));
+        assertThat(authorization).isNotNull();
+        assertThat(authorization.getRegisteredClientId()).isEqualTo(registeredClientId);
+        assertThat(authorization.getPrincipalName()).isEqualTo("test-admin");
+        assertThat(authorization.getAuthorizationGrantType()).isEqualTo(AuthorizationGrantType.AUTHORIZATION_CODE);
+
+        OAuth2Authorization.Token<OidcIdToken> storedIdToken = authorization.getToken(OidcIdToken.class);
+        assertThat(storedIdToken).isNotNull();
+        assertThat(storedIdToken.isActive()).isTrue();
+
+        OidcIdToken retrievedIdToken = storedIdToken.getToken();
+        assertThat(retrievedIdToken.getTokenValue()).isEqualTo(idTokenValue);
+        assertThat(retrievedIdToken.getSubject()).isEqualTo("test-admin");
+        assertThat(retrievedIdToken.getAudience()).containsExactly(clientId);
+        assertThat(retrievedIdToken.getClaimAsString("nonce")).isEqualTo(nonce);
+        assertThat(retrievedIdToken.getIssuedAt()).isNotNull();
+        assertThat(retrievedIdToken.getExpiresAt()).isAfter(retrievedIdToken.getIssuedAt());
+
+        OAuth2Authorization accessTokenAuthorization = authorizationService
+                .findByToken(accessTokenValue, OAuth2TokenType.ACCESS_TOKEN);
+        assertThat(accessTokenAuthorization).isNotNull();
+        assertThat(accessTokenAuthorization.getId()).isEqualTo(authorization.getId());
+
+        Integer rowCount = jdbcTemplate.queryForObject(
+                """
+                        SELECT COUNT(*)
+                        FROM oauth2_authorization
+                        WHERE id = ?
+                          AND registered_client_id = ?
+                          AND oidc_id_token_value = ?
+                        """,
+                Integer.class,
+                authorization.getId(),
+                registeredClientId,
+                idTokenValue
+        );
+        assertThat(rowCount).isEqualTo(1);
     }
 
     private String requestAuthorizationCode(String scope, String state, String nonce) throws Exception {
