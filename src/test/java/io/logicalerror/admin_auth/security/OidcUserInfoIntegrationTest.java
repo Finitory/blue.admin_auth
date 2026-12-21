@@ -37,6 +37,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -132,9 +133,9 @@ public class OidcUserInfoIntegrationTest extends AbstractPostgresIntegrationTest
         );
     }
 
-    // UserInfo와 ID Token의 Subject 일관성 검증 테스트
+    // userinfo와 ID Token의 Subject 일관성 검증 테스트
     @Test
-    void shouldReturnUserInfoWithSubjectMatchingIdToken() throws Exception {
+    void shouldReturnUserinfoWithSubjectMatchingIdToken() throws Exception {
         String state = "state-" + UUID.randomUUID();
         String nonce = "nonce-" + UUID.randomUUID();
 
@@ -175,6 +176,60 @@ public class OidcUserInfoIntegrationTest extends AbstractPostgresIntegrationTest
         assertThat(userInfoSubject).isEqualTo(idToken.getSubject());
         assertThat(userInfo.size()).isEqualTo(1);
     }
+
+    // userinfo에 대한 잘못된 Token/ID Token으로 접근 테스트
+    @Test
+    void shouldRejectUserinfoRequestWithInvalidBearerToken() throws Exception {
+
+        String invalidToken = "invalid-access-token";
+
+        mockMvc.perform(
+                        get("/userinfo")
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        "Bearer " + invalidToken
+                                )
+                                .accept(MediaType.APPLICATION_JSON)
+                )
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(
+                        HttpHeaders.WWW_AUTHENTICATE,
+                        containsString("error=\"invalid_token\"")
+                ));
+    }
+
+    @Test
+    void shouldRejectUserinfoRequestWithIdToken() throws Exception {
+        String state = "state-" + UUID.randomUUID();
+        String nonce = "nonce-" + UUID.randomUUID();
+
+        String authorizationCode = requestAuthorizationCode(OIDC_SCOPE, state, nonce);
+        JsonNode tokenResponse = exchangeAuthorizationCode(authorizationCode);
+
+        String accessToken = tokenResponse.path("access_token").asText();
+        String idTokenValue = tokenResponse.path("id_token").asText();
+
+        assertThat(accessToken).isNotBlank();
+        assertThat(idTokenValue).isNotBlank();
+        assertThat(idTokenValue).isNotEqualTo(accessToken);
+
+        Jwt idToken = decodeAndVerifyIdToken(idTokenValue);
+        assertThat(idToken.getSubject()).isEqualTo("test-admin");
+        assertThat(idToken.getAudience()).containsExactly(clientId);
+        assertThat(idToken.getClaimAsString("nonce")).isEqualTo(nonce);
+
+        mockMvc.perform(
+                        get("/userinfo")
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        "Bearer " + idTokenValue
+                                )
+                                .accept(MediaType.APPLICATION_JSON)
+                )
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("invalid_token"));
+    }
+
 
     private String requestAuthorizationCode(String scope, String state, String nonce) throws Exception {
         MvcResult authorizationRequest = mockMvc.perform(
