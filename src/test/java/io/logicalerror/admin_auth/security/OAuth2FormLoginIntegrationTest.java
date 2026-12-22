@@ -169,7 +169,7 @@ public class OAuth2FormLoginIntegrationTest extends AbstractPostgresIntegrationT
                                 .queryParam("code_challenge_method", "S256")
                 )
                 .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrlPattern("**/login"))
+                .andExpect(redirectedUrl("/login"))
                 .andReturn();
 
         MockHttpSession loginSession = (MockHttpSession) authorizationRequest

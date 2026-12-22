@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.core.oidc.OidcScopes;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.test.context.ActiveProfiles;
@@ -72,7 +73,13 @@ public class DevRegisteredClientIntegrationTest extends AbstractPostgresIntegrat
                 AuthorizationGrantType.REFRESH_TOKEN
         );
         assertThat(bff.getRedirectUris()).containsExactly(REDIRECT_URI);
-        assertThat(bff.getScopes()).containsExactlyInAnyOrder("admin.read", "admin.write");
+        assertThat(bff.getScopes())
+                .containsExactlyInAnyOrder(
+                        OidcScopes.OPENID,
+                        OidcScopes.PROFILE,
+                        "admin.read",
+                        "admin.write"
+                );
         assertThat(bff.getClientSettings().isRequireProofKey()).isTrue();
         assertThat(bff.getClientSettings().isRequireAuthorizationConsent()).isFalse();
 
@@ -145,6 +152,8 @@ public class DevRegisteredClientIntegrationTest extends AbstractPostgresIntegrat
         RegisteredClient service = getClient(SERVICE_ID);
 
         assertThat(reloadedBff.getId()).isEqualTo("existing-bff-id");
+        assertThat(reloadedBff.getScopes()).containsExactly("admin.read");
+        assertThat(reloadedBff.getClientSecret()).isEqualTo(existingBff.getClientSecret());
         assertThat(service.getAuthorizationGrantTypes()).containsExactly(AuthorizationGrantType.CLIENT_CREDENTIALS);
 
         Integer count = jdbcTemplate.queryForObject(

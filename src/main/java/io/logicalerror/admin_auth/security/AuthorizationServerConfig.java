@@ -24,16 +24,24 @@ public class AuthorizationServerConfig {
                 .securityMatcher(
                         "/oauth2/authorize",
                         "/oauth2/token",
-                        "/oauth2/jwks"
+                        "/oauth2/jwks",
+                        "/.well-known/openid-configuration",
+                        "/userinfo"
                 )
-                .oauth2AuthorizationServer(withDefaults())
+                .oauth2AuthorizationServer(authorizationServer ->
+                        authorizationServer.oidc(withDefaults())
+                )
                 .authorizeHttpRequests(authorizeRequests -> authorizeRequests
-                        .requestMatchers("/oauth2/jwks").permitAll()
+                        .requestMatchers(
+                                "/oauth2/jwks",
+                                "/.well-known/openid-configuration"
+                        )
+                        .permitAll()
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(exceptionHandling -> exceptionHandling
                         .defaultAuthenticationEntryPointFor(
-                                new LoginUrlAuthenticationEntryPoint("login"),
+                                new LoginUrlAuthenticationEntryPoint("/login"),
                                 new MediaTypeRequestMatcher(MediaType.TEXT_HTML)
                         )
                 );
@@ -50,7 +58,7 @@ public class AuthorizationServerConfig {
                         "/oauth2/**",
                         "/.well-known/**",
                         "/connect/**",
-                        "/userinfo"
+                        "/userinfo" // Order(1)에서 제외될 경우를 대비한 방어적 차단 규칙
                 )
                 .authorizeHttpRequests(authorizeRequests -> authorizeRequests
                         .anyRequest().denyAll()

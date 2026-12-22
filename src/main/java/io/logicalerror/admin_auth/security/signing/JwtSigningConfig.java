@@ -10,6 +10,8 @@ import com.nimbusds.jose.proc.SecurityContext;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
 
 import java.security.KeyPair;
@@ -51,6 +53,11 @@ public class JwtSigningConfig {
                 .build();
     }
 
+    @Bean
+    public JwtDecoder jwtDecoder(JWKSource<SecurityContext> jwkSource) {
+        return OAuth2AuthorizationServerConfiguration.jwtDecoder(jwkSource);
+    }
+
     private void validate(JwtSigningProperties properties) {
         if (properties.privateKeyPath() == null
                 || properties.publicKeyPath() == null) {
@@ -59,7 +66,7 @@ public class JwtSigningConfig {
 
         if (properties.keyId() == null
                 || properties.keyId().isBlank()) {
-            throw new IllegalStateException("JST signing key ID is required");
+            throw new IllegalStateException("JWT signing key ID is required");
         }
 
         if (properties.issuer() == null
