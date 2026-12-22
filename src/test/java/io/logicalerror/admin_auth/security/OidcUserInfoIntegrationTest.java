@@ -26,6 +26,7 @@ import org.springframework.security.oauth2.server.authorization.settings.ClientS
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.util.UriComponentsBuilder;
 import org.testcontainers.shaded.com.fasterxml.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ import org.testcontainers.shaded.com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.security.KeyPair;
 import java.security.interfaces.RSAPublicKey;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -230,20 +232,52 @@ public class OidcUserInfoIntegrationTest extends AbstractPostgresIntegrationTest
                 .andExpect(jsonPath("$.error").value("invalid_token"));
     }
 
+    // userinfo Scope 및 Grant 검증 테스트
+    @Test
+    void shouldRejectUserInfoRequestWithoutOpenIdScope() throws Exception {
+        String state = "state-" + UUID.randomUUID();
+
+        String authorizationCode = requestAuthorizationCode("admin.read", state, null);
+        JsonNode tokenResponse = exchangeAuthorizationCode(authorizationCode);
+
+        String accessToken = tokenResponse.path("access_token").asText();
+        assertThat(accessToken).isNotBlank();
+        assertThat(tokenResponse.has("id_token")).isFalse();
+
+        Jwt jwt = decodeAndVerifyIdToken(accessToken);
+        assertThat(jwt.getSubject()).isEqualTo("test-admin");
+        assertThat(jwt.getClaimAsStringList("scope")).containsExactly("admin.read");
+
+        mockMvc.perform(
+                        get("/userinfo")
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        "Bearer " + accessToken
+                                )
+                                .accept(MediaType.APPLICATION_JSON)
+                )
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("insufficient_scope"))
+                .andExpect(jsonPath("$.sub").doesNotExist());
+    }
 
     private String requestAuthorizationCode(String scope, String state, String nonce) throws Exception {
-        MvcResult authorizationRequest = mockMvc.perform(
-                        get("/oauth2/authorize")
-                                .accept(MediaType.TEXT_HTML)
-                                .queryParam("response_type", "code")
-                                .queryParam("client_id", clientId)
-                                .queryParam("redirect_uri", REDIRECT_URI)
-                                .queryParam("scope", scope)
-                                .queryParam("state", state)
-                                .queryParam("nonce", nonce)
-                                .queryParam("code_challenge", CODE_CHALLENGE)
-                                .queryParam("code_challenge_method", "S256")
-                )
+        MockHttpServletRequestBuilder requestBuilder =
+                get("/oauth2/authorize")
+                        .accept(MediaType.TEXT_HTML)
+                        .queryParam("response_type", "code")
+                        .queryParam("client_id", clientId)
+                        .queryParam("redirect_uri", REDIRECT_URI)
+                        .queryParam("scope", scope)
+                        .queryParam("state", state)
+                        .queryParam("code_challenge", CODE_CHALLENGE)
+                        .queryParam("code_challenge_method", "S256");
+
+        if (nonce != null) {
+            requestBuilder.queryParam("nonce", nonce);
+        }
+
+        MvcResult authorizationRequest = mockMvc.perform(requestBuilder)
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/login"))
                 .andReturn();

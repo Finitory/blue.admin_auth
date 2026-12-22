@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -39,6 +40,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -255,5 +257,54 @@ public class OAuth2ClientCredentialsIntegrationTest extends AbstractPostgresInte
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("unauthorized_client"))
                 .andExpect(jsonPath("$.access_token").doesNotExist());
+    }
+
+    // Client Credentials Access Token의 userinfo 접근 차단 테스트
+    @Test
+    void shouldRejectUserinfoRequestWithClientCredentialAccessToken() throws Exception {
+        MvcResult mvcResult = mockMvc.perform(
+                        post("/oauth2/token")
+                                .with(httpBasic(clientId, CLIENT_SECRET))
+                                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                                .accept(MediaType.APPLICATION_JSON)
+                                .param("grant_type", "client_credentials")
+                                .param("scope", "service.read")
+                )
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.access_token").isNotEmpty())
+                .andExpect(jsonPath("$.id_token").doesNotExist())
+                .andReturn();
+
+        JsonNode response = new ObjectMapper().readTree(
+                mvcResult.getResponse().getContentAsString()
+        );
+
+        String accessToken = response.path("access_token").asText();
+        assertThat(accessToken).isNotBlank();
+
+        Jwt jwt = decodeAndVerifyJwt(accessToken);
+        assertThat(jwt.getSubject()).isEqualTo(clientId);
+        assertThat(jwt.getClaimAsStringList("scope")).containsExactly("service.read");
+
+        OAuth2Authorization authorization = authorizationService.findByToken(
+                accessToken,
+                OAuth2TokenType.ACCESS_TOKEN
+        );
+        assertThat(authorization).isNotNull();
+        assertThat(authorization.getAuthorizationGrantType()).isEqualTo(AuthorizationGrantType.CLIENT_CREDENTIALS);
+        assertThat(authorization.getAccessToken()).isNotNull();
+        assertThat(authorization.getAccessToken().isActive()).isTrue();
+
+        mockMvc.perform(
+                        get("/userinfo")
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        "Bearer " + accessToken
+                                )
+                                .accept(MediaType.APPLICATION_JSON)
+                )
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("insufficient_scope"))
+                .andExpect(jsonPath("$.sub").doesNotExist());
     }
 }
